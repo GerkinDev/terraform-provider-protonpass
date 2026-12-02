@@ -68,6 +68,7 @@ output "identity_email" {
 - `create_time` (String) Creation timestamp.
 - `email` (String) Email.
 - `expiration_date` (String) Expiration date.
+- `extra_fields` (Attributes Map) Custom fields of the item, keyed by field name (e.g. `data.protonpass_item.x.extra_fields["API Key"].value`). If several fields share a name, the last one wins. (see [below for nested schema](#nestedatt--extra_fields))
 - `first_name` (String) First name for identity items.
 - `full_name` (String) Full name for identity items.
 - `gender` (String) Gender for identity items.
@@ -93,3 +94,11 @@ output "identity_email" {
 - `username` (String) Username.
 - `verification_number` (String, Sensitive) Verification number (CVV).
 - `zip_or_postal_code` (String) ZIP or postal code for identity items.
+
+<a id="nestedatt--extra_fields"></a>
+### Nested Schema for `extra_fields`
+
+Read-Only:
+
+- `type` (String) Field type: `text`, `hidden`, `totp`, `timestamp`...
+- `value` (String, Sensitive) Field value.

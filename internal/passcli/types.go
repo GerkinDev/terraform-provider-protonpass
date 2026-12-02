@@ -52,9 +52,46 @@ type ItemRawJSON struct {
 
 // ItemContentJSON wraps the top-level content (title, note) and inner typed content.
 type ItemContentJSON struct {
-	Title   string           `json:"title"`
-	Note    string           `json:"note"`
-	Content ItemTypedContent `json:"content"`
+	Title       string           `json:"title"`
+	Note        string           `json:"note"`
+	Content     ItemTypedContent `json:"content"`
+	ExtraFields []ExtraFieldJSON `json:"extra_fields"`
+}
+
+// ExtraFieldJSON is one custom field attached to an item, as returned by pass-cli:
+//
+//	{"name": "API Key", "content": {"Hidden": "My Api Key"}}
+//
+// content holds a single key naming the field type (Text, Hidden, Totp, Timestamp...).
+// It is decoded into a map of raw JSON values so that an unknown type, or a value
+// that is not a plain string, does not make the whole item fail to parse.
+type ExtraFieldJSON struct {
+	Name    string                     `json:"name"`
+	Content map[string]json.RawMessage `json:"content"`
+}
+
+// ExtraField is the flattened form of ExtraFieldJSON used by the provider.
+type ExtraField struct {
+	Name  string
+	Type  string // lowercase pass-cli type: text, hidden, totp, timestamp...
+	Value string
+}
+
+// Flatten converts the raw JSON field into an ExtraField.
+func (f ExtraFieldJSON) Flatten() ExtraField {
+	field := ExtraField{Name: f.Name}
+	// content has a single entry; ranging over the map is the simplest way to get it.
+	for kind, raw := range f.Content {
+		field.Type = strings.ToLower(kind)
+		var s string
+		if err := json.Unmarshal(raw, &s); err == nil {
+			field.Value = s
+		} else {
+			// Not a JSON string (null, number, object...): keep its JSON text.
+			field.Value = string(raw)
+		}
+	}
+	return field
 }
 
 // ItemTypedContent holds the type-specific content (Login, Note, etc.).
@@ -172,6 +209,9 @@ type ItemJSON struct {
 	State      string
 	AliasEmail string
 
+	// Custom fields, shared by every item type, in pass-cli order.
+	ExtraFields []ExtraField
+
 	// Login
 	Username string
 	Email    string
@@ -245,6 +285,10 @@ func FlattenItem(raw ItemRawJSON) ItemJSON {
 		ModifyTime: raw.ModifyTime,
 		State:      raw.State,
 		AliasEmail: raw.AliasEmail,
+	}
+
+	for _, f := range raw.Content.ExtraFields {
+		item.ExtraFields = append(item.ExtraFields, f.Flatten())
 	}
 
 	if raw.Content.Content.Login != nil {

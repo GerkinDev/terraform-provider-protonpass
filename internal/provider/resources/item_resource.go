@@ -7,13 +7,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -22,6 +26,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
@@ -110,7 +115,22 @@ type ItemResourceModel struct {
 	JobTitle                types.String `tfsdk:"job_title"`
 	WorkEmail               types.String `tfsdk:"work_email"`
 	WorkPhoneNumber         types.String `tfsdk:"work_phone_number"`
+
+	// Custom fields, keyed by name (shared by all item types).
+	ExtraFields types.Map `tfsdk:"extra_fields"`
 }
+
+// extraFieldModel is one entry of the extra_fields map (the map key is the field name).
+type extraFieldModel struct {
+	Type  types.String `tfsdk:"type"`
+	Value types.String `tfsdk:"value"`
+}
+
+// extraFieldObjectType is the Terraform type of an extraFieldModel.
+var extraFieldObjectType = types.ObjectType{AttrTypes: map[string]attr.Type{
+	"type":  types.StringType,
+	"value": types.StringType,
+}}
 
 // NewItemResource returns a new ItemResource factory.
 func NewItemResource() resource.Resource {
@@ -196,6 +216,32 @@ func (r *ItemResource) Schema(ctx context.Context, req resource.SchemaRequest, r
 			"job_title":                  schema.StringAttribute{MarkdownDescription: "Job title for identity items.", Optional: true},
 			"work_email":                 schema.StringAttribute{MarkdownDescription: "Work email for identity items. pass-cli cannot update it in place: changing it replaces the item.", Optional: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()}},
 			"work_phone_number":          schema.StringAttribute{MarkdownDescription: "Work phone number for identity items. pass-cli cannot update it in place: changing it replaces the item.", Optional: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()}},
+
+			"extra_fields": schema.MapNestedAttribute{
+				MarkdownDescription: "Custom fields of the item, keyed by field name. " +
+					"Only the fields listed here are managed: other custom fields of the item are ignored. " +
+					"pass-cli cannot delete a custom field nor change its type, so removing an entry " +
+					"only stops managing it, and `type` is only used when the field is created. " +
+					"A name equal to a builtin field of the item type (e.g. `username`) updates that builtin field instead.",
+				Optional: true,
+				Validators: []validator.Map{
+					// pass-cli receives fields as name=value: the name cannot contain "=".
+					mapvalidator.KeysAre(stringvalidator.RegexMatches(regexp.MustCompile(`^[^=]+$`), "must not be empty nor contain '='")),
+				},
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"value": schema.StringAttribute{MarkdownDescription: "Field value.", Required: true, Sensitive: true},
+						"type": schema.StringAttribute{
+							MarkdownDescription: "Field type: `text` (default), `hidden` or `totp`. " +
+								"Types other than `text` need a pass-cli release supporting `item update --field-type` (e.g. 2.8.0).",
+							Optional:   true,
+							Computed:   true,
+							Default:    stringdefault.StaticString("text"),
+							Validators: []validator.String{stringvalidator.OneOf("text", "hidden", "totp")},
+						},
+					},
+				},
+			},
 		},
 	}
 }
@@ -253,6 +299,13 @@ func (r *ItemResource) Create(ctx context.Context, req resource.CreateRequest, r
 	shareID := data.ShareID.ValueString()
 	title := data.Title.ValueString()
 	itemType := data.Type.ValueString()
+
+	// Decoded before creating anything, so that an error leaves no item behind.
+	plannedExtra, diags := extraFieldsFromModel(ctx, data.ExtraFields)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 
 	var item *passcli.ItemJSON
 	var err error
@@ -353,6 +406,20 @@ func (r *ItemResource) Create(ctx context.Context, req resource.CreateRequest, r
 			resp.Diagnostics.AddError("Failed to set item note", err.Error())
 			return
 		}
+	}
+
+	if len(plannedExtra) > 0 {
+		diags := r.applyExtraFields(ctx, item.ItemID, shareID, item.ExtraFields, plannedExtra, nil)
+		// Re-read so that the state holds the fields just written.
+		read, err := r.client.ReadItem(ctx, item.ItemID, shareID)
+		if err != nil {
+			diags.AddError("Failed to read item after setting extra fields", err.Error())
+		} else {
+			item = read
+		}
+		// On error, the state is still set below: Terraform taints the item
+		// instead of creating a duplicate on the next apply.
+		resp.Diagnostics.Append(diags...)
 	}
 
 	resp.Diagnostics.Append(r.mapItemToModel(ctx, item, &data)...)
@@ -485,6 +552,66 @@ func knownInState(_ context.Context, req planmodifier.StringRequest, resp *strin
 	resp.RequiresReplace = !req.StateValue.IsNull()
 }
 
+// extraFieldsFromModel decodes the extra_fields attribute. It returns nil when the attribute is null or unknown.
+func extraFieldsFromModel(ctx context.Context, m types.Map) (map[string]extraFieldModel, diag.Diagnostics) {
+	if m.IsNull() || m.IsUnknown() {
+		return nil, nil
+	}
+	fields := map[string]extraFieldModel{}
+	diags := m.ElementsAs(ctx, &fields, false)
+	return fields, diags
+}
+
+// applyExtraFields writes the planned extra fields that differ from current
+// (the prior state; nil on create). remote holds the fields the item has right
+// now: it is used to refuse a type change, which pass-cli cannot do.
+func (r *ItemResource) applyExtraFields(ctx context.Context, itemID, shareID string, remote []passcli.ExtraField, planned, current map[string]extraFieldModel) diag.Diagnostics {
+	var diags diag.Diagnostics
+
+	remoteTypes := map[string]string{}
+	for _, f := range remote {
+		remoteTypes[f.Name] = f.Type
+	}
+
+	// pass-cli takes a single --field-type per call, so group the fields by type.
+	byType := map[string]map[string]string{}
+	for name, f := range planned {
+		if cur, ok := current[name]; ok && cur.Value.Equal(f.Value) && cur.Type.Equal(f.Type) {
+			continue // unchanged
+		}
+		fieldType := f.Type.ValueString()
+		if remoteType, ok := remoteTypes[name]; ok && remoteType != fieldType {
+			diags.AddAttributeError(path.Root("extra_fields").AtMapKey(name), "Cannot change extra field type",
+				fmt.Sprintf("Extra field %q already exists with type %q, and pass-cli cannot change the type of a field. "+
+					"Set type = %q, or delete the field in Proton Pass first.", name, remoteType, remoteType))
+			continue
+		}
+		if byType[fieldType] == nil {
+			byType[fieldType] = map[string]string{}
+		}
+		byType[fieldType][name] = f.Value.ValueString()
+	}
+	if diags.HasError() {
+		return diags
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(current)) {
+		if _, ok := planned[name]; !ok {
+			diags.AddWarning("Extra field not deleted",
+				fmt.Sprintf("Extra field %q was removed from the configuration, but pass-cli cannot delete custom fields: "+
+					"it stays on the item and is no longer managed by Terraform.", name))
+		}
+	}
+
+	for _, fieldType := range slices.Sorted(maps.Keys(byType)) {
+		if err := r.client.UpdateItemExtraFields(ctx, itemID, shareID, fieldType, byType[fieldType]); err != nil {
+			diags.AddError("Failed to update extra fields", err.Error())
+			return diags
+		}
+	}
+	return diags
+}
+
 // setString converts an empty string to types.StringNull, otherwise types.StringValue.
 func setString(s string) types.String {
 	if s == "" {
@@ -499,6 +626,20 @@ func (r *ItemResource) mapItemToModel(ctx context.Context, item *passcli.ItemJSO
 	prevSecurity := data.Security
 	prevURLs := data.URLs
 	prevPrivateKey := data.PrivateKey
+
+	// Only the extra fields already in the model (prior state, or plan) are managed.
+	// When the attribute is null (not configured, or just imported) it stays null.
+	if !data.ExtraFields.IsNull() && !data.ExtraFields.IsUnknown() {
+		managed := map[string]extraFieldModel{}
+		for _, f := range item.ExtraFields {
+			if _, ok := data.ExtraFields.Elements()[f.Name]; ok {
+				managed[f.Name] = extraFieldModel{Type: types.StringValue(f.Type), Value: types.StringValue(f.Value)}
+			}
+		}
+		m, d := types.MapValueFrom(ctx, extraFieldObjectType, managed)
+		diags.Append(d...)
+		data.ExtraFields = m
+	}
 
 	// Initialize all computed/optional fields to null to avoid "unknown value" errors after apply.
 	// Terraform requires all attributes defined in the schema to have a known value in the state.
@@ -816,6 +957,26 @@ func (r *ItemResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		err := r.client.UpdateItem(ctx, state.ItemID.ValueString(), state.ShareID.ValueString(), fields)
 		if err != nil {
 			resp.Diagnostics.AddError("Failed to update item", err.Error())
+			return
+		}
+	}
+
+	plannedExtra, diags := extraFieldsFromModel(ctx, plan.ExtraFields)
+	resp.Diagnostics.Append(diags...)
+	currentExtra, diags := extraFieldsFromModel(ctx, state.ExtraFields)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if !plan.ExtraFields.Equal(state.ExtraFields) {
+		// The remote fields are needed to detect a type change, which pass-cli cannot do.
+		remote, err := r.client.ReadItem(ctx, state.ItemID.ValueString(), state.ShareID.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Failed to read item before updating extra fields", err.Error())
+			return
+		}
+		resp.Diagnostics.Append(r.applyExtraFields(ctx, state.ItemID.ValueString(), state.ShareID.ValueString(), remote.ExtraFields, plannedExtra, currentExtra)...)
+		if resp.Diagnostics.HasError() {
 			return
 		}
 	}
