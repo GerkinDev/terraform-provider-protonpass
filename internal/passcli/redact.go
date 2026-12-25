@@ -12,7 +12,7 @@ import (
 // It handles three forms:
 //   - space-separated: --flag value
 //   - concatenated:    --flag=value
-//   - field pair:      --field key=value (when key is sensitive)
+//   - field pair:      --field key=value (unless key is a known non-secret field)
 func RedactArgs(args []string) []string {
 	sensitiveFlags := map[string]bool{
 		"--password": true,
@@ -25,17 +25,16 @@ func RedactArgs(args []string) []string {
 		"--pin":      true,
 	}
 
-	sensitiveFieldKeys := map[string]bool{
-		"password":               true,
-		"note":                   true,
-		"number":                 true,
-		"verification_number":    true,
-		"pin":                    true,
-		"social_security_number": true,
-		"passport_number":        true,
-		"license_number":         true,
-		"private_key":            true,
-		"totp_uri":               true,
+	// --field values are redacted unless the key is a known non-secret builtin
+	// field: custom (extra) fields have arbitrary names and often hold secrets.
+	publicFieldKeys := map[string]bool{
+		"title":           true,
+		"username":        true,
+		"email":           true,
+		"ssid":            true,
+		"security":        true,
+		"cardholder_name": true,
+		"expiration_date": true,
 	}
 
 	result := make([]string, len(args))
@@ -51,7 +50,7 @@ func RedactArgs(args []string) []string {
 
 		if redactNextField {
 			redactNextField = false
-			if eqIdx := strings.IndexByte(arg, '='); eqIdx >= 0 && sensitiveFieldKeys[arg[:eqIdx]] {
+			if eqIdx := strings.IndexByte(arg, '='); eqIdx >= 0 && !publicFieldKeys[arg[:eqIdx]] {
 				result[i] = arg[:eqIdx] + "=[REDACTED]"
 				continue
 			}

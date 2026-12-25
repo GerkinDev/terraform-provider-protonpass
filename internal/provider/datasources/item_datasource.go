@@ -59,7 +59,20 @@ type ItemDataSourceModel struct {
 	City               types.String `tfsdk:"city"`
 	StateOrProvince    types.String `tfsdk:"state_or_province"`
 	CountryOrRegion    types.String `tfsdk:"country_or_region"`
+	ExtraFields        types.Map    `tfsdk:"extra_fields"`
 }
+
+// extraFieldModel is one entry of the extra_fields map (the map key is the field name).
+type extraFieldModel struct {
+	Type  types.String `tfsdk:"type"`
+	Value types.String `tfsdk:"value"`
+}
+
+// extraFieldObjectType is the Terraform type of an extraFieldModel.
+var extraFieldObjectType = types.ObjectType{AttrTypes: map[string]attr.Type{
+	"type":  types.StringType,
+	"value": types.StringType,
+}}
 
 func NewItemDataSource() datasource.DataSource {
 	return &ItemDataSource{}
@@ -121,6 +134,18 @@ func (d *ItemDataSource) Schema(ctx context.Context, req datasource.SchemaReques
 			"city":                schema.StringAttribute{Computed: true, MarkdownDescription: "City for identity items."},
 			"state_or_province":   schema.StringAttribute{Computed: true, MarkdownDescription: "State or province for identity items."},
 			"country_or_region":   schema.StringAttribute{Computed: true, MarkdownDescription: "Country or region for identity items."},
+			"extra_fields": schema.MapNestedAttribute{
+				Computed: true,
+				MarkdownDescription: "Custom fields of the item, keyed by field name " +
+					"(e.g. `data.protonpass_item.x.extra_fields[\"API Key\"].value`). " +
+					"If several fields share a name, the last one wins.",
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"type":  schema.StringAttribute{Computed: true, MarkdownDescription: "Field type: `text`, `hidden`, `totp`, `timestamp`..."},
+						"value": schema.StringAttribute{Computed: true, Sensitive: true, MarkdownDescription: "Field value."},
+					},
+				},
+			},
 		},
 	}
 }
@@ -233,6 +258,14 @@ func (d *ItemDataSource) Read(ctx context.Context, req datasource.ReadRequest, r
 	} else {
 		data.URLs = types.ListValueMust(types.StringType, []attr.Value{})
 	}
+
+	extraFields := make(map[string]extraFieldModel, len(item.ExtraFields))
+	for _, f := range item.ExtraFields {
+		extraFields[f.Name] = extraFieldModel{Type: types.StringValue(f.Type), Value: types.StringValue(f.Value)}
+	}
+	m, diags := types.MapValueFrom(ctx, extraFieldObjectType, extraFields)
+	resp.Diagnostics.Append(diags...)
+	data.ExtraFields = m
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }

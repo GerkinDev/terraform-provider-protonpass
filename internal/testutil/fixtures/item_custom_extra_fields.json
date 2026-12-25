@@ -1,0 +1,45 @@
+{
+  "item": {
+    "id": "item-1",
+    "share_id": "share-1",
+    "vault_id": "vault-1",
+    "content": {
+      "title": "API token",
+      "note": "",
+      "item_uuid": "62f53d9e",
+      "content": {
+        "Custom": {
+          "sections": []
+        }
+      },
+      "extra_fields": [
+        {
+          "name": "API Key",
+          "content": {
+            "Hidden": "My Api Key"
+          }
+        },
+        {
+          "name": "Secret",
+          "content": {
+            "Hidden": "My Secret"
+          }
+        },
+        {
+          "name": "Permissions",
+          "content": {
+            "Text": "read, write"
+          }
+        }
+      ],
+      "platform_specific": null,
+      "custom_icon": null
+    },
+    "state": "Active",
+    "flags": [],
+    "create_time": "2026-12-02T15:46:52",
+    "modify_time": "2026-12-02T15:46:52",
+    "last_use_time": null
+  },
+  "attachments": []
+}

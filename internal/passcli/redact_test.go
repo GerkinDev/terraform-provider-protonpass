@@ -114,6 +114,15 @@ func TestRedactArgs_FieldNonSensitive(t *testing.T) {
 	}
 }
 
+// Custom (extra) fields have arbitrary names: their values are redacted by default.
+func TestRedactArgs_FieldUnknownKey(t *testing.T) {
+	args := []string{"item", "update", "--field", "API Key=s3cret"}
+	redacted := passcli.RedactArgs(args)
+	if redacted[3] != "API Key=[REDACTED]" {
+		t.Errorf("expected 'API Key=[REDACTED]', got %q", redacted[3])
+	}
+}
+
 func TestRedactArgs_MultipleFields(t *testing.T) {
 	args := []string{
 		"item", "edit",

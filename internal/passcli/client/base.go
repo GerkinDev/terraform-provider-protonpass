@@ -41,6 +41,7 @@ type Client interface {
 	ListItemsInVault(ctx context.Context, shareID string) ([]passcli.ItemJSON, error)
 	ReadItem(ctx context.Context, itemID, shareID string) (*passcli.ItemJSON, error)
 	UpdateItem(ctx context.Context, itemID, shareID string, fields map[string]string) error
+	UpdateItemExtraFields(ctx context.Context, itemID, shareID, fieldType string, fields map[string]string) error
 	DeleteItem(ctx context.Context, itemID, shareID string, destroyPermanently bool) error
 
 	CreateItemLogin(ctx context.Context, shareID, title, username, password, email string, urls []string) (*passcli.ItemJSON, error)
@@ -527,6 +528,31 @@ func (c *cliClient) UpdateItem(ctx context.Context, itemID, shareID string, fiel
 	_, err := c.run(ctx, args...)
 	if err != nil {
 		return fmt.Errorf("failed to update item %q: %w", itemID, err)
+	}
+	return nil
+}
+
+// UpdateItemExtraFields sets custom (extra) fields of an item, by name.
+// pass-cli updates a field when one with that name exists (keeping its type),
+// and creates it otherwise. fieldType is the type of the created fields:
+// "" or "text" use the pass-cli default; any other value ("hidden", "totp") is
+// passed as --field-type, which older pass-cli releases (2.2.x) do not know and reject.
+func (c *cliClient) UpdateItemExtraFields(ctx context.Context, itemID, shareID, fieldType string, fields map[string]string) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	args := []string{"item", "update",
+		"--share-id=" + shareID,
+		"--item-id=" + itemID,
+	}
+	if fieldType != "" && fieldType != "text" {
+		args = append(args, "--field-type="+fieldType)
+	}
+	for k, v := range fields {
+		args = append(args, "--field", fmt.Sprintf("%s=%s", k, v))
+	}
+	if _, err := c.run(ctx, args...); err != nil {
+		return fmt.Errorf("failed to update extra fields of item %q: %w", itemID, err)
 	}
 	return nil
 }

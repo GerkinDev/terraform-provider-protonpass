@@ -102,6 +102,7 @@ resource "protonpass_item" "example_identity" {
 - `destroy_permanently` (Boolean) If true, the item is permanently deleted on destroy instead of being moved to trash.
 - `email` (String) Email address for login or identity items.
 - `expiration_date` (String) Expiration date for credit card items (format: `YYYY-MM`).
+- `extra_fields` (Attributes Map) Custom fields of the item, keyed by field name. Only the fields listed here are managed: other custom fields of the item are ignored. pass-cli cannot delete a custom field nor change its type, so removing an entry only stops managing it, and `type` is only used when the field is created. A name equal to a builtin field of the item type (e.g. `username`) updates that builtin field instead. (see [below for nested schema](#nestedatt--extra_fields))
 - `first_name` (String) First name for identity items.
 - `full_name` (String) Full name for identity items.
 - `gender` (String) Gender for identity items.
@@ -148,6 +149,17 @@ resource "protonpass_item" "example_identity" {
 - `create_time` (String) Timestamp when the item was created.
 - `item_id` (String) The unique identifier of the item.
 - `modify_time` (String) Timestamp when the item was last modified.
+
+<a id="nestedatt--extra_fields"></a>
+### Nested Schema for `extra_fields`
+
+Required:
+
+- `value` (String, Sensitive) Field value.
+
+Optional:
+
+- `type` (String) Field type: `text` (default), `hidden` or `totp`. Types other than `text` need a pass-cli release supporting `item update --field-type` (e.g. 2.8.0).
 
 ## Import
 

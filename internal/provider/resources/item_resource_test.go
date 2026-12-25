@@ -251,10 +251,11 @@ func TestItemCreate_ReadBackFailureKeepsItemInState(t *testing.T) {
 
 	plan := tfsdk.Plan{Schema: schemaResp.Schema, Raw: tftypes.NewValue(schemaResp.Schema.Type().TerraformType(ctx), nil)}
 	if diags := plan.Set(ctx, &ItemResourceModel{
-		ShareID: types.StringValue("share-abc-123"),
-		Type:    types.StringValue("note"),
-		Title:   types.StringValue("t"),
-		URLs:    types.ListNull(types.StringType),
+		ShareID:     types.StringValue("share-abc-123"),
+		Type:        types.StringValue("note"),
+		Title:       types.StringValue("t"),
+		URLs:        types.ListNull(types.StringType),
+		ExtraFields: types.MapNull(extraFieldObjectType),
 	}); diags.HasError() {
 		t.Fatalf("building plan: %v", diags)
 	}
